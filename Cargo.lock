@@ -1827,6 +1827,7 @@ dependencies = [
  "esp-idf-sys",
  "log",
  "relate",
+ "serde_json",
 ]
 
 [[package]]

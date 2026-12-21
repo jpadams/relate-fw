@@ -18,7 +18,37 @@ On every boot it:
    must fail with `Error::Locked`, and a reopen after close must succeed.
 
 Each check prints one `RESULT <name>: PASS|FAIL|INFO` line on the serial
-console.
+console. Then the board serves the store over the same USB serial port
+(below).
+
+## Query the board from the command line
+
+With the board on USB, `tools/cypher.py` sends Cypher and prints the result
+(it needs [uv](https://docs.astral.sh/uv/), which fetches `pyserial` on first
+run):
+
+```sh
+tools/cypher.py "MATCH (b:Boot) RETURN count(b) AS boots"
+tools/cypher.py --params '{"name": "Mac"}' 'CREATE (:Client {name: $name})'
+tools/cypher.py --json "MATCH (n) RETURN count(n) AS n"   # raw reply
+tools/cypher.py                                           # prompt; end with ;
+```
+
+It finds the board by USB ID (or `--port`, or `RELATE_PORT`). Opening the
+port does not reset the board.
+
+The protocol is one line each way at 115200 baud, so a terminal works too
+(`screen /dev/cu.usbmodem* 115200`, then type Cypher and press Enter):
+
+- request: plain Cypher, or `{"id": ..., "statement": ..., "parameters": {...}}`
+  (at most 64 KB);
+- reply: `@@` followed by Relate's JSON result envelope (`columns`, `rows`,
+  `error`, timings) plus `elapsed_ms`, and the request's `id` if it had one.
+  `@@READY /data/graph` marks the server start. Other lines are log output.
+
+The board's auto-reset circuit resets the chip while RTS is asserted and DTR
+is not, so a client should keep both asserted (pyserial's default) rather
+than release them one at a time.
 
 ## Build and flash
 
@@ -77,7 +107,8 @@ to the directory's metadata log, which lookups scan, until compaction at
 
 ## Contents
 
-- `src/main.rs`: the tests.
+- `src/main.rs`: the tests and the serial query server.
+- `tools/cypher.py`: the Mac-side client.
 - `src/littlefs.h`, `src/flash_dispatcher.h`: headers for the Rust bindings
   esp-idf-sys generates (`esp_idf_sys::littlefs`, `esp_idf_sys::flash_dispatcher`).
 - `components/esp_flash_dispatcher/`: Espressif's component (Apache-2.0,

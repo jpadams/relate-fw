@@ -4,12 +4,19 @@
 //!
 //! Every check prints one `RESULT <name>: PASS|FAIL|INFO ...` line;
 //! `--features bench` adds `BENCH` lines timing LittleFS operations.
+//!
+//! After the checks it serves the store over the USB serial console: one
+//! request per line (plain Cypher, or `{"statement": ..., "parameters":
+//! {...}}`), one reply per line, prefixed `@@` so a client can pick replies
+//! out of the log output. `tools/cypher.py` is the Mac-side client.
 
 use esp_idf_svc::sys;
 use std::path::Path;
 
 const MOUNT: &str = "/data";
 const STORE: &str = "/data/graph";
+/// Longest request line the serial server accepts.
+const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 
 fn main() {
     // Required once so the ESP-IDF runtime patches link in.
@@ -49,6 +56,15 @@ fn main() {
     let err = unsafe { esp_idf_sys::flash_dispatcher::esp_flash_dispatcher_init(&dispatcher) };
     log::info!("esp_flash_dispatcher_init -> {err}");
 
+    // Make the console UART readable: without the driver, stdin on
+    // ESP-IDF never blocks and reads return nothing.
+    let uart = sys::CONFIG_ESP_CONSOLE_UART_NUM as sys::uart_port_t;
+    let err = unsafe {
+        sys::uart_driver_install(uart, 4096, 0, 0, core::ptr::null_mut(), 0)
+    };
+    log::info!("uart_driver_install -> {err}");
+    unsafe { sys::uart_vfs_dev_use_driver(uart as i32) };
+
     // Run the engine on a thread with a roomy PSRAM stack. On the 64 KB
     // main task Database::open overflows the stack (it peaks near 121 KB)
     // and corrupts another task: a StoreProhibited in the FreeRTOS
@@ -65,9 +81,121 @@ fn main() {
     log_heap("done");
     log::info!("ALL TESTS FINISHED");
 
+    // Serve the durable store over the serial console, on the same kind of
+    // roomy PSRAM-stack thread the engine needs.
+    let server = std::thread::Builder::new()
+        .name("relate-serial".into())
+        .stack_size(1024 * 1024)
+        .spawn(serve_serial)
+        .expect("spawn serial server thread")
+        .join();
+    if server.is_err() {
+        log::error!("serial server thread panicked");
+    }
     loop {
         std::thread::sleep(std::time::Duration::from_secs(10));
     }
+}
+
+// ------------------------------------------------------------ serial server
+
+/// Answer one request per line on the console: `@@READY` once the store is
+/// open, then one `@@<json>` line per request. The JSON is Relate's wire
+/// envelope (`columns`/`rows`, or `error`) plus `elapsed_ms`.
+fn serve_serial() {
+    use std::io::{BufRead, Read, Write};
+
+    let db = match relate::Database::open(STORE) {
+        Ok(db) => db,
+        Err(e) => {
+            println!("@@{}", serde_json::json!({ "error": format!("open {STORE}: {e}") }));
+            return;
+        }
+    };
+    let mut conn = match db.connect() {
+        Ok(conn) => conn,
+        Err(e) => {
+            println!("@@{}", serde_json::json!({ "error": format!("connect: {e}") }));
+            return;
+        }
+    };
+    // Keep the console quiet between replies: warnings and errors only.
+    log::set_max_level(log::LevelFilter::Warn);
+    println!("@@READY {STORE}");
+    let _ = std::io::stdout().flush();
+
+    let stdin = std::io::stdin();
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        let read = stdin
+            .lock()
+            .take(MAX_REQUEST_BYTES + 1)
+            .read_until(b'\n', &mut raw);
+        let reply = match read {
+            Ok(0) => {
+                // No input yet: the driver read returned without data.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            Ok(n) if n as u64 > MAX_REQUEST_BYTES => {
+                // Drop the rest of the oversized line before answering.
+                let mut rest = Vec::new();
+                let _ = stdin.lock().read_until(b'\n', &mut rest);
+                serde_json::json!({ "error": format!("request longer than {MAX_REQUEST_BYTES} bytes") })
+            }
+            Ok(_) => {
+                // Line noise (a reset, a cable plug) is not UTF-8; decode
+                // leniently so it fails as a statement, not as the reader.
+                let line = String::from_utf8_lossy(&raw);
+                let request = line.trim();
+                if request.is_empty() {
+                    continue;
+                }
+                answer(&mut conn, request)
+            }
+            Err(e) => serde_json::json!({ "error": format!("read: {e}") }),
+        };
+        println!("@@{reply}");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+/// Run one request: plain Cypher, or a JSON object with `statement`, an
+/// optional `parameters` object and an optional `id`, which the reply
+/// echoes so a client can tell its answer from one to stray input.
+fn answer(conn: &mut relate::Connection, request: &str) -> serde_json::Value {
+    let mut id = None;
+    let (statement, params) = if request.starts_with('{') {
+        let parsed: serde_json::Value = match serde_json::from_str(request) {
+            Ok(v) => v,
+            Err(e) => return serde_json::json!({ "error": format!("request is not JSON: {e}") }),
+        };
+        id = parsed.get("id").cloned();
+        let Some(statement) = parsed.get("statement").and_then(|s| s.as_str()) else {
+            return serde_json::json!({ "error": "request has no \"statement\" string" });
+        };
+        let params = match parsed.get("parameters") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(p @ serde_json::Value::Object(_)) => Some(p.to_string()),
+            Some(_) => return serde_json::json!({ "error": "\"parameters\" must be an object" }),
+        };
+        (statement.to_string(), params)
+    } else {
+        (request.to_string(), None)
+    };
+    let t = std::time::Instant::now();
+    let mut envelope = relate::execute_wire(conn, &statement, params.as_deref());
+    if let Some(obj) = envelope.as_object_mut() {
+        obj.insert(
+            "elapsed_ms".into(),
+            serde_json::json!(t.elapsed().as_secs_f64() * 1000.0),
+        );
+        if let Some(id) = id {
+            obj.insert("id".into(), id);
+        }
+    }
+    envelope
 }
 
 fn run_all() {
