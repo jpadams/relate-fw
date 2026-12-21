@@ -1,0 +1,23 @@
+# ESP32-S3-WROOM-1 N16R8: 16 MB quad flash, 8 MB octal PSRAM.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_SPIRAM_MODE_OCT=y
+
+# LittleFS tuning for Relate's small, frequently rewritten files. The
+# defaults (512-byte cache, 128-byte reads) turn each path lookup into
+# many small flash reads. Runtime-only settings: the on-disk format
+# depends on the block size (4096), which is unchanged.
+CONFIG_LITTLEFS_CACHE_SIZE=4096
+CONFIG_LITTLEFS_READ_SIZE=512
+# No per-file mtime attribute, rewritten on every close; Relate does not read it.
+CONFIG_LITTLEFS_USE_MTIME=n
+
+# The N16R8's flash supports quad I/O; DIO (the default) halves read speed.
+# espflash needs the matching --flash-mode qio, as it writes its own bootloader.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+
+# Read LittleFS through memory-mapped flash: a read becomes a copy through
+# the CPU's flash cache instead of an esp_flash_read call, each of which
+# costs ~100 us of fixed overhead plus a hop through esp_flash_dispatcher.
+# Writes still go through esp_partition_write. The S3 has the address space
+# for the 3.9 MB partition beside the 10 MB app and 8 MB PSRAM.
+CONFIG_LITTLEFS_MMAP_PARTITION=y

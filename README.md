@@ -1,0 +1,86 @@
+# relate-fw
+
+Test firmware that runs [Relate](https://github.com/relatedb/relate), an
+embedded graph database written in Rust, on an ESP32-S3 with 16 MB of flash
+and 8 MB of PSRAM (ESP32-S3-WROOM-1 N16R8). It needs the `esp32` branch of
+Relate, checked out beside this folder as `../relate-esp32`
+(https://github.com/jpadams/relate/tree/esp32).
+
+On every boot it:
+
+1. runs an in-memory smoke test (`CREATE`, `MATCH`);
+2. mounts LittleFS on the `storage` partition at `/data` and probes what
+   Relate's store needs from it (rename over a file, `fsync`, directory
+   sync, inodes, long names);
+3. opens a durable store at `/data/graph`, records one `:Boot` node per boot
+   (the count shows the store survives reboots), and checks the
+   single-writer lock: a second writable open, also through `/data/./graph`,
+   must fail with `Error::Locked`, and a reopen after close must succeed.
+
+Each check prints one `RESULT <name>: PASS|FAIL|INFO` line on the serial
+console.
+
+## Build and flash
+
+Needs the Espressif Rust toolchain (`espup install`), `espflash` and
+`ldproxy` (`cargo install espflash ldproxy --locked`). The first build
+downloads ESP-IDF v5.5.3 into `.embuild/`.
+
+```sh
+# python.org Python ships without CA certificates; ESP-IDF's tool
+# downloads need them (skip if your Python has them).
+export SSL_CERT_FILE=$(.embuild/espressif/python_env/idf5.5_py3.14_env/bin/python -c "import certifi; print(certifi.where())")
+
+MCU=esp32s3 cargo build --release --target xtensa-esp32s3-espidf
+espflash flash --monitor -B 921600 --flash-mode qio --chip esp32s3 \
+  --partition-table partitions-s3.csv \
+  target/xtensa-esp32s3-espidf/release/relate-fw
+```
+
+`--flash-mode qio` must match `sdkconfig.defaults.esp32s3`, because espflash
+writes its own bootloader. The `cargo run` runner in `.cargo/config.toml`
+still uses the original ESP32's `partitions.csv`, so flash the S3 with the
+command above.
+
+`--features bench` adds a filesystem micro-benchmark (`BENCH` lines,
+about 1.5 s of boot time).
+
+To start over with an empty store, erase only the storage partition:
+
+```sh
+espflash erase-region --chip esp32s3 0xC10000 0x3F0000
+```
+
+## Settings that matter
+
+| Setting | Where | Why |
+| --- | --- | --- |
+| Relate runs on a 1 MiB thread with its stack in PSRAM | `src/main.rs` | `Database::open` needs ~121 KB of stack; on the 64 KB main task it overflows and corrupts another task (a reboot loop) |
+| `esp_pthread_set_cfg` with PSRAM stack caps and `inherit_cfg: true` | `src/main.rs` | Relate spawns its 1 MiB query worker from the calling thread; without inheritance that stack comes from internal RAM and the first query fails with `Not enough space` |
+| `esp_flash_dispatcher`, started on the main task | `src/main.rs`, `components/` | Writing flash disables the CPU cache, which ESP-IDF allows only from a task whose stack is in internal RAM |
+| `WHOLE_ARCHIVE` on the dispatcher component | `components/esp_flash_dispatcher/CMakeLists.txt` | Without it, esp-idf-sys's link drops the dispatcher's `__wrap_*` functions |
+| LittleFS: 4 KB cache, 512-byte reads, no mtime, memory-mapped reads | `sdkconfig.defaults.esp32s3` | Store open fell from 3.66 s to ~0.5 s; see below |
+| QIO flash | `sdkconfig.defaults.esp32s3` | Faster boot (3.9 s to 3.3 s) |
+
+LittleFS tuning, one change at a time:
+
+| | Defaults | + 4 KB cache, 512 B reads, no mtime | + QIO flash | + mmap reads |
+| --- | --- | --- | --- | --- |
+| `stat` | 4.7 ms | 2.5 ms | 2.3 ms | 0.47 ms |
+| rename over existing | 384 ms | 84 ms | 79 ms | 26 ms |
+| store open | 3.66 s | 1.16 s | 1.16 s | 0.61 s |
+
+With the defaults, store open time also climbed across boots (0.42, 1.79,
+3.30 s). Each open rewrites a few small files; LittleFS appends each rewrite
+to the directory's metadata log, which lookups scan, until compaction at
+4 KB resets it. With the tuning the cycle stays between 0.40 and 0.67 s.
+
+## Contents
+
+- `src/main.rs`: the tests.
+- `src/littlefs.h`, `src/flash_dispatcher.h`: headers for the Rust bindings
+  esp-idf-sys generates (`esp_idf_sys::littlefs`, `esp_idf_sys::flash_dispatcher`).
+- `components/esp_flash_dispatcher/`: Espressif's component (Apache-2.0,
+  idf-extra-components `c7e5992f`, v1.0.3), changed only to add `WHOLE_ARCHIVE`.
+- `components_esp32s3.lock`: pins `joltwallet/littlefs` 1.23.4.
+- `partitions-s3.csv`: 12 MB app, 3.9 MB LittleFS `storage` partition.

@@ -1,0 +1,18 @@
+# Freenove ESP32-WROVER-B CAM: 4 MB flash, 8 MB PSRAM (4 MB addressable).
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# PSRAM on, and Rust's allocator (malloc) may use it.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# Let thread stacks live in PSRAM (the query worker asks for 1 MiB).
+CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
+
+# The main task parses Cypher (recursive descent): give it room.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=65536
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=16384
+
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
+
+# Debugging: trap the first write past a task's stack end (names the task).
+CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y

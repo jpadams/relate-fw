@@ -1,0 +1,50 @@
+[package]
+name = "relate-fw"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "relate-fw"
+harness = false # no test harness on the device
+
+[features]
+# Filesystem micro-benchmark on boot (adds ~1.5 s): `--features bench`.
+bench = []
+
+[dependencies]
+esp-idf-svc = "0.54"
+# Direct dependency so esp-idf-sys reads this crate's extra_components.
+esp-idf-sys = "0.39"
+log = "0.4"
+# The esp32 branch worktree, without Arrow/Parquet (they do not build for Xtensa).
+relate = { path = "../relate-esp32/relate/relate", default-features = false }
+
+[build-dependencies]
+embuild = "0.33"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+debug = true # symbols stay in the ELF only; they are not flashed
+
+[profile.dev]
+opt-level = "z" # debug builds do not fit 4 MB flash otherwise
+debug = true
+
+# LittleFS (joltwallet/littlefs) from the ESP-IDF component registry, with
+# Rust bindings for esp_littlefs.h generated into esp_idf_svc::sys::littlefs.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "joltwallet/littlefs", version = "^1.20" }
+bindings_header = "src/littlefs.h"
+bindings_module = "littlefs"
+
+# Flash operations disable the CPU cache, which ESP-IDF allows only from a
+# task whose stack is in internal RAM. Relate's threads have PSRAM stacks,
+# so this component runs every esp_flash_* call on its own internal-RAM task.
+[[package.metadata.esp-idf-sys.extra_components]]
+# Local copy with WHOLE_ARCHIVE; see components/esp_flash_dispatcher/CMakeLists.txt.
+component_dirs = "components/esp_flash_dispatcher"
+bindings_header = "src/flash_dispatcher.h"
+bindings_module = "flash_dispatcher"
