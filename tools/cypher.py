@@ -83,6 +83,11 @@ def request(port: serial.Serial, statement: str, params: dict | None,
             if reply.get("id") == rid:
                 reply.pop("id")
                 return reply
+            # A request the firmware could not parse as JSON (too deeply
+            # nested, say) gets an error reply without our id: it is ours,
+            # since one request is in flight at a time.
+            if "id" not in reply and reply.get("error"):
+                return reply
             if show_logs:
                 print(f"[other reply] {line}", file=sys.stderr)
             continue

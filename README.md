@@ -86,7 +86,7 @@ espflash erase-region --chip esp32s3 0xC10000 0x3F0000
 | Setting | Where | Why |
 | --- | --- | --- |
 | Relate runs on a 1 MiB thread with its stack in PSRAM | `src/main.rs` | `Database::open` needs ~121 KB of stack; on the 64 KB main task it overflows and corrupts another task (a reboot loop) |
-| `esp_pthread_set_cfg` with PSRAM stack caps and `inherit_cfg: true` | `src/main.rs` | Relate spawns its 1 MiB query worker from the calling thread; without inheritance that stack comes from internal RAM and the first query fails with `Not enough space` |
+| `esp_pthread_set_cfg` with PSRAM stack caps and `inherit_cfg: true` | `src/main.rs` | Relate spawns its 2 MiB query worker from the calling thread; without inheritance that stack comes from internal RAM and the first query fails with `Not enough space` |
 | `esp_flash_dispatcher`, started on the main task | `src/main.rs`, `components/` | Writing flash disables the CPU cache, which ESP-IDF allows only from a task whose stack is in internal RAM |
 | `WHOLE_ARCHIVE` on the dispatcher component | `components/esp_flash_dispatcher/CMakeLists.txt` | Without it, esp-idf-sys's link drops the dispatcher's `__wrap_*` functions |
 | LittleFS: 4 KB cache, 512-byte reads, no mtime, memory-mapped reads | `sdkconfig.defaults.esp32s3` | Store open fell from 3.66 s to ~0.5 s; see below |
@@ -105,10 +105,26 @@ With the defaults, store open time also climbed across boots (0.42, 1.79,
 to the directory's metadata log, which lookups scan, until compaction at
 4 KB resets it. With the tuning the cycle stays between 0.40 and 0.67 s.
 
+## Nesting limits on the device
+
+Relate refuses statements nested deeper than the device's stack allows,
+with `maximum nesting depth exceeded: this statement's nesting spends the
+host stack budget of this build`: about 38 levels of expression nesting
+(parentheses, `CASE`, lists, maps), 24 pattern comprehensions, 14 to 15
+`CALL`/`WHEN`/`FOREACH` bodies and 10 `EXISTS`/`COUNT`/`COLLECT` bodies.
+The budget was sized from `tools/stack_probe.py` runs on this firmware;
+the measurements live in the Relate branch
+(`relate-parser/tests/espidf-stack-measurements.tsv`).
+
+Not covered by that limit: very long flat `AND` or `+` chains (about 450
+terms) still overflow the stack and reboot the board.
+
 ## Contents
 
 - `src/main.rs`: the tests and the serial query server.
 - `tools/cypher.py`: the Mac-side client.
+- `tools/stack_probe.py`: measures how deeply each nested Cypher construct
+  can go on the device before the stack overflows (see below).
 - `src/littlefs.h`, `src/flash_dispatcher.h`: headers for the Rust bindings
   esp-idf-sys generates (`esp_idf_sys::littlefs`, `esp_idf_sys::flash_dispatcher`).
 - `components/esp_flash_dispatcher/`: Espressif's component (Apache-2.0,
