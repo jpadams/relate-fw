@@ -36,10 +36,13 @@ rows += [("and_chain", "RETURN", " true AND", " true", "", "", 0),
 if ONLY:
     rows = [r for r in rows if r[0] in ONLY]
 
-port = serial.Serial()
-port.port, port.baudrate, port.timeout = PORT, 115200, 0.2
-port.dtr = port.rts = True
-port.open()
+if "://" in PORT:  # socket://localhost:5555: the firmware in QEMU
+    port = serial.serial_for_url(PORT, timeout=0.2)
+else:
+    port = serial.Serial()
+    port.port, port.baudrate, port.timeout = PORT, 115200, 0.2
+    port.dtr = port.rts = True
+    port.open()
 rid = 0
 
 def wait_ready(timeout=60):

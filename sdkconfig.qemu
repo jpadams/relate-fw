@@ -1,0 +1,13 @@
+# QEMU overlay, applied after sdkconfig.defaults*. Build into its own
+# target directory:
+#   ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu" \
+#     MCU=esp32s3 cargo build --release --target xtensa-esp32s3-espidf --target-dir target-qemu
+# Both lines below were needed on Espressif QEMU 9.2.2 (esp_develop_9.2.2_20250817);
+# with either missing, LittleFS reports "Superblock 0x0 has become unwritable".
+
+# The flash model ignores quad-mode page programs: use dual I/O
+# (and espflash save-image --flash-mode dio).
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+# Memory-mapped flash reads do not see the driver's writes: read through
+# the flash driver instead.
+CONFIG_LITTLEFS_MMAP_PARTITION=n

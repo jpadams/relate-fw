@@ -45,6 +45,10 @@ def find_port() -> str:
 
 
 def open_port(device: str) -> serial.Serial:
+    # A URL (socket://localhost:5555) reaches the firmware in QEMU, whose
+    # emulated UART is a TCP socket; it has no DTR/RTS lines to manage.
+    if "://" in device:
+        return serial.serial_for_url(device, timeout=0.2)
     port = serial.Serial()
     port.port = device
     port.baudrate = 115200
@@ -119,14 +123,19 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("statement", nargs="?", help="Cypher to run; omit for an interactive prompt")
     ap.add_argument("--params", help="parameters as a JSON object")
-    ap.add_argument("--port", help="serial device (default: auto-detect, or $RELATE_PORT)")
+    ap.add_argument("--port", help="serial device or URL such as socket://localhost:5555 for QEMU "
+                                   "(default: auto-detect, or $RELATE_PORT)")
     ap.add_argument("--json", action="store_true", help="print the raw JSON reply")
     ap.add_argument("--logs", action="store_true", help="show device log lines on stderr")
     ap.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for a reply")
     args = ap.parse_args()
 
     params = json.loads(args.params) if args.params else None
-    port = open_port(args.port or find_port())
+    device = args.port or find_port()
+    try:
+        port = open_port(device)
+    except serial.SerialException as e:
+        sys.exit(f"cannot open {device}: {e}")
 
     def run(statement: str) -> int:
         reply = request(port, statement, params, args.timeout, args.logs)

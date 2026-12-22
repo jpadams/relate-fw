@@ -105,6 +105,33 @@ With the defaults, store open time also climbed across boots (0.42, 1.79,
 to the directory's metadata log, which lookups scan, until compaction at
 4 KB resets it. With the tuning the cycle stays between 0.40 and 0.67 s.
 
+## Run it in QEMU (no board)
+
+Espressif's QEMU emulates the ESP32-S3, including octal PSRAM and flash, so
+the same firmware and checks run without hardware:
+
+```sh
+tools/qemu-run.sh &                      # builds, then serves on socket://localhost:5555
+tools/cypher.py --port socket://localhost:5555 "MATCH (b:Boot) RETURN count(b) AS boots"
+```
+
+The header of `tools/qemu-run.sh` says how to install QEMU into the
+ESP-IDF tools. A fresh flash image (an empty store) is written each run;
+`KEEP_FLASH=1` keeps the previous one, and the store persists across runs.
+
+The QEMU build applies `sdkconfig.qemu` on top of the normal settings, with
+two changes the emulator needs. Without either, LittleFS reports
+`Superblock 0x0 has become unwritable`:
+- dual I/O flash, because QEMU ignores quad-mode page programs;
+- no memory-mapped LittleFS reads, because they don't see the driver's
+  writes in QEMU.
+
+Everything else matches the board. In QEMU the boot checks all pass, the
+stack budget refuses at the same depths (38 parentheses, 14 `CALL` levels),
+and a flat `AND` chain overflows at about the same length (439-454 terms in
+QEMU, 454-469 on the board), with the panic and reboot emulated. Timings are
+not representative.
+
 ## Nesting limits on the device
 
 Relate refuses statements nested deeper than the device's stack allows,
@@ -124,7 +151,10 @@ terms) still overflow the stack and reboot the board.
 - `src/main.rs`: the tests and the serial query server.
 - `tools/cypher.py`: the Mac-side client.
 - `tools/stack_probe.py`: measures how deeply each nested Cypher construct
-  can go on the device before the stack overflows (see below).
+  can go on the device before the stack overflows (see below); takes a
+  serial port or `socket://` URL.
+- `tools/qemu-run.sh` and `sdkconfig.qemu`: build and run the firmware in
+  QEMU.
 - `src/littlefs.h`, `src/flash_dispatcher.h`: headers for the Rust bindings
   esp-idf-sys generates (`esp_idf_sys::littlefs`, `esp_idf_sys::flash_dispatcher`).
 - `components/esp_flash_dispatcher/`: Espressif's component (Apache-2.0,
