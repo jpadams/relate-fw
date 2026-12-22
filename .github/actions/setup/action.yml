@@ -1,0 +1,43 @@
+name: relate-fw setup
+description: >
+  Check out Relate at RELATE_REF beside relate-fw, free disk space, install
+  the Espressif Rust toolchain, espflash and ldproxy, and restore the
+  ESP-IDF and cargo caches. Expects relate-fw checked out at ./relate-fw.
+runs:
+  using: composite
+  steps:
+    - name: Check out Relate at RELATE_REF
+      shell: bash
+      run: |
+        ref=$(tr -d '[:space:]' < relate-fw/RELATE_REF)
+        git init -q relate-esp32
+        git -C relate-esp32 fetch -q --depth 1 https://github.com/jpadams/relate "$ref"
+        git -C relate-esp32 checkout -q FETCH_HEAD
+        echo "Relate at $(git -C relate-esp32 rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
+    - name: Free disk space (ESP-IDF and its build need about 12 GB)
+      shell: bash
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+        df -h / | tail -1
+    - name: Install espup, espflash and ldproxy
+      uses: taiki-e/install-action@v2
+      with:
+        tool: espup,espflash,ldproxy
+    - name: espup install (Xtensa Rust and LLVM)
+      shell: bash
+      run: espup install --targets esp32s3 --export-file "$HOME/export-esp.sh"
+    - name: Cache ESP-IDF and its tools
+      uses: actions/cache@v4
+      with:
+        path: relate-fw/.embuild
+        key: embuild-${{ runner.os }}-${{ env.ESP_IDF_VERSION }}-${{ hashFiles('relate-fw/sdkconfig*', 'relate-fw/Cargo.toml', 'relate-fw/components_esp32s3.lock') }}
+        restore-keys: embuild-${{ runner.os }}-${{ env.ESP_IDF_VERSION }}-
+    - name: Cache the cargo registry
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-${{ runner.os }}-${{ hashFiles('relate-fw/Cargo.lock') }}
+        restore-keys: cargo-${{ runner.os }}-

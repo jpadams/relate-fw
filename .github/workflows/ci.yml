@@ -1,0 +1,114 @@
+# Build relate-fw for the ESP32-S3 and test it in Espressif's QEMU.
+#
+# Relate comes from jpadams/relate at the commit in RELATE_REF, checked out
+# beside this repository as ../relate-esp32, the path Cargo.toml uses.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *"  # nightly, to notice toolchain or registry drift
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  ESP_IDF_VERSION: v5.5.3
+
+jobs:
+  firmware:
+    name: firmware build (ESP32-S3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: relate-fw
+      - uses: ./relate-fw/.github/actions/setup
+      - name: Build the device firmware
+        working-directory: relate-fw
+        run: |
+          . "$HOME/export-esp.sh"
+          MCU=esp32s3 cargo build --release --target xtensa-esp32s3-espidf
+      - name: Flash image and size report
+        working-directory: relate-fw
+        run: |
+          espflash save-image --chip esp32s3 --merge --flash-size 16mb --flash-mode qio \
+            --partition-table partitions-s3.csv \
+            target/xtensa-esp32s3-espidf/release/relate-fw relate-fw-esp32s3.bin 2>&1 | tee image.log
+          { echo "## Firmware"; echo; grep "App/part. size" image.log; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relate-fw-esp32s3
+          path: relate-fw/relate-fw-esp32s3.bin
+          retention-days: 14
+
+  qemu:
+    name: QEMU tests (ESP32-S3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: relate-fw
+      - uses: ./relate-fw/.github/actions/setup
+      - uses: astral-sh/setup-uv@v6
+      - name: QEMU's runtime libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libsdl2-2.0-0 libslirp0 libpixman-1-0 libglib2.0-0 libgcrypt20
+      - name: Build the QEMU variant
+        working-directory: relate-fw
+        run: |
+          . "$HOME/export-esp.sh"
+          ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu" MCU=esp32s3 \
+            cargo build --release --target xtensa-esp32s3-espidf --target-dir target-qemu
+      - name: Install Espressif QEMU into the ESP-IDF tools
+        working-directory: relate-fw
+        run: |
+          py=$(find .embuild/espressif/python_env -path '*/bin/python' | head -1)
+          IDF_TOOLS_PATH="$PWD/.embuild/espressif" "$py" \
+            ".embuild/espressif/esp-idf/$ESP_IDF_VERSION/tools/idf_tools.py" install qemu-xtensa
+      - name: Boot 1 on a fresh flash image
+        working-directory: relate-fw
+        run: |
+          mkdir -p logs
+          SKIP_BUILD=1 QEMU_WAIT=1 tools/qemu-run.sh > logs/qemu-1.log 2>&1 &
+          echo $! > qemu.pid
+          tools/qemu-check.py socket://localhost:5555 --boot 1 --log logs/uart-boot-1.log
+      - name: Boot 2 on the same image (the store persists)
+        working-directory: relate-fw
+        run: |
+          pkill -f 'serial tcp:localhost:5555,server' || true
+          sleep 2
+          KEEP_FLASH=1 SKIP_BUILD=1 QEMU_WAIT=1 tools/qemu-run.sh > logs/qemu-2.log 2>&1 &
+          tools/qemu-check.py socket://localhost:5555 --boot 2 --log logs/uart-boot-2.log
+      - name: Stack budget (every inventory construct is refused, none crashes)
+        working-directory: relate-fw
+        run: |
+          names=$(awk -F'\t' '$1 == "construct" {print $2}' \
+            ../relate-esp32/relate/relate-parser/tests/recursion-inventory.tsv | paste -sd, -)
+          tools/stack_probe.py socket://localhost:5555 \
+            ../relate-esp32/relate/relate-parser/tests/recursion-inventory.tsv logs/stack-probe.tsv "$names"
+          { echo "## Stack budget"; echo; echo '```'; column -t -s $'\t' logs/stack-probe.tsv | cut -c1-140; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if grep -P '\tcrash\t' logs/stack-probe.tsv; then
+            echo "::error::a nesting construct overflowed the stack in QEMU"
+            exit 1
+          fi
+      - name: Stop QEMU
+        if: always()
+        run: pkill -f 'serial tcp:localhost:5555,server' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qemu-logs
+          path: relate-fw/logs
+          retention-days: 14

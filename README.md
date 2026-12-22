@@ -132,6 +132,23 @@ and a flat `AND` chain overflows at about the same length (439-454 terms in
 QEMU, 454-469 on the board), with the panic and reboot emulated. Timings are
 not representative.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on GitHub's hosted Linux runners, on pushes
+to `main`, pull requests, manually and nightly:
+
+- **firmware:** builds the device firmware, reports its size against the
+  12 MB app partition, and uploads the flashable 16 MB image.
+- **qemu:** builds the QEMU variant and runs `tools/qemu-check.py` on two
+  boots: a fresh store, then the same image, to prove the store persisted.
+  It then runs `tools/stack_probe.py` over every construct in Relate's
+  recursion inventory, and fails if any overflows the stack. The UART logs
+  are uploaded.
+
+Relate comes from `jpadams/relate` at the commit in `RELATE_REF`, checked out
+beside this repository as `../relate-esp32`. Bump that file to test a newer
+Relate. `tools/qemu-check.py` also works against a board over USB serial.
+
 ## Nesting limits on the device
 
 Relate refuses statements nested deeper than the device's stack allows,
@@ -155,6 +172,9 @@ terms) still overflow the stack and reboot the board.
   serial port or `socket://` URL.
 - `tools/qemu-run.sh` and `sdkconfig.qemu`: build and run the firmware in
   QEMU.
+- `tools/qemu-check.py`: checks one boot from its UART (QEMU or a board).
+- `.github/workflows/ci.yml`, `.github/actions/setup/`: CI; `RELATE_REF`:
+  the Relate commit CI builds against.
 - `src/littlefs.h`, `src/flash_dispatcher.h`: headers for the Rust bindings
   esp-idf-sys generates (`esp_idf_sys::littlefs`, `esp_idf_sys::flash_dispatcher`).
 - `components/esp_flash_dispatcher/`: Espressif's component (Apache-2.0,

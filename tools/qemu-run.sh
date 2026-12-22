@@ -5,6 +5,9 @@
 #   tools/qemu-run.sh                  # fresh flash image: an empty store
 #   KEEP_FLASH=1 tools/qemu-run.sh     # keep the previous image and store
 #   QEMU_UART_PORT=6000 tools/qemu-run.sh
+#   SKIP_BUILD=1 tools/qemu-run.sh     # run the last build (CI restarts)
+#   QEMU_WAIT=1 tools/qemu-run.sh      # hold the CPU until a client connects,
+#                                      # so it sees every boot line (CI)
 #
 # Needs a normal relate-fw build once (for .embuild's ESP-IDF and tools) and
 # Espressif's QEMU in those tools:
@@ -19,8 +22,10 @@ PORT=${QEMU_UART_PORT:-5555}
 OUT=target-qemu/qemu
 PY=$(ls "$IDF"/python_env/*/bin/python | head -1)
 
-ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu" MCU=esp32s3 \
-  cargo build --release --target xtensa-esp32s3-espidf --target-dir target-qemu
+if [ "${SKIP_BUILD:-0}" != 1 ]; then
+  ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu" MCU=esp32s3 \
+    cargo build --release --target xtensa-esp32s3-espidf --target-dir target-qemu
+fi
 
 mkdir -p "$OUT"
 if [ "${KEEP_FLASH:-0}" != 1 ] || [ ! -f "$OUT/flash.bin" ]; then
@@ -43,9 +48,11 @@ PYEOF
 QEMU=$(find "$IDF/tools/qemu-xtensa" -name qemu-system-xtensa -type f 2>/dev/null | head -1)
 [ -n "$QEMU" ] || { echo "qemu-system-xtensa not found: install it with idf_tools.py (see the header)" >&2; exit 1; }
 
+WAIT=nowait
+[ "${QEMU_WAIT:-0}" = 1 ] && WAIT=wait
 echo "relate-fw in QEMU: UART on socket://localhost:$PORT (Ctrl-C to stop)" >&2
 exec "$QEMU" -M esp32s3 -m 8M -display none \
-  -serial "tcp:localhost:$PORT,server,nowait" \
+  -serial "tcp:localhost:$PORT,server,$WAIT" \
   -drive "file=$OUT/flash.bin,if=mtd,format=raw" \
   -drive "file=$OUT/efuse.bin,if=none,format=raw,id=efuse" \
   -global driver=nvram.esp32s3.efuse,property=drive,value=efuse \
